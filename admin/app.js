@@ -6,7 +6,9 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeA
 const say = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; $('msg').hidden = !t; };
 const day = (v) => v ? new Date(v).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
 const time = (v) => new Date(v).toLocaleString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-const money = (v) => Number(v).toLocaleString('tr-TR', { maximumFractionDigits: 2 }) + ' TL';
+const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' });
+const monthName = (m) => new Date(m + '-15').toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+const money = (n) => { const v = Math.round(Number(n || 0) * 100) / 100 || 0; return v.toLocaleString('tr-TR', { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 }) + ' TL'; };
 
 const errors = {
   AUTH_REQUIRED: 'Oturumun kapanmış. Yeniden giriş yap.', SECOND_STEP_REQUIRED: 'İkinci doğrulama kodu gerekiyor. Sayfayı yenile.',
@@ -19,8 +21,8 @@ const errors = {
   MODEL_IN_USE: 'Milo şu an bu modeli kullanıyor. Önce başka bir model seç.', ALREADY_ADMIN: 'Bu kişi zaten yönetici.',
 };
 const types = { gold: 'Gold', gift: 'Hediye Gold', free: 'Ücretsiz' };
-const tabs = { members: 'Üyeler', ai: 'Yapay zekâ ayarları', features: 'Özellikler', reports: 'Bildirimler', log: 'İşlem kaydı', admins: 'Yöneticiler' };
-let role = '', tab = 'members', settings = null, list = null, selected = '', query = { q: '', type: '', offset: 0 }, ask = 0;
+const tabs = { members: 'Üyeler', finance: 'Gelir ve gider', ai: 'Yapay zekâ ayarları', features: 'Özellikler', reports: 'Bildirimler', log: 'İşlem kaydı', admins: 'Yöneticiler' };
+let role = '', tab = 'members', settings = null, list = null, selected = '', query = { q: '', type: '', offset: 0 }, ask = 0, month = '', year = '';
 const isSuper = () => role === 'super';
 
 async function call(action, args = {}) {
@@ -67,7 +69,7 @@ async function secondStep() {
 
 async function open(name) {
   tab = name; const mine = ++ask;
-  $('nav').innerHTML = Object.entries(tabs).filter(([k]) => k !== 'admins' || isSuper())
+  $('nav').innerHTML = Object.entries(tabs).filter(([k]) => isSuper() || (k !== 'admins' && k !== 'finance'))
     .map(([k, v]) => `<button role="tab" data-t="${k}" aria-selected="${k === tab}">${v}</button>`).join('');
   const html = await views[name]();
   if (mine === ask) $('view').innerHTML = html; // a slower, older answer never overwrites a newer one
@@ -128,6 +130,39 @@ const views = {
       ${isSuper() ? `<form data-f="model" class="zone"><h3>Model ekle</h3><label for="provider">Şirket</label><select id="provider">${settings.providers.map((p) => `<option value="${p.provider}">${esc(p.title)}</option>`).join('')}</select><label for="mid">Modelin teknik adı</label><input id="mid" placeholder="gpt-6-luna" pattern="[a-z0-9][a-z0-9.\\-]{2,60}" required><label for="mtitle">Listede görünecek ad</label><input id="mtitle" maxlength="60" required><label for="min">1 milyon giriş fiyatı, dolar</label><input id="min" type="number" min="0" max="100" step="any" required><label for="mout">1 milyon çıkış fiyatı, dolar</label><input id="mout" type="number" min="0" max="500" step="any" required><button class="go" style="margin-top:12px">Modeli ekle</button><p class="note">Gizli anahtarı buraya yazma. Anahtarlar yalnızca sunucuda durur.</p></form>` : ''}
       <h2>Milo'nun sözleri</h2><label for="s-trial_done_text">Deneme sohbetleri bitince</label><input id="s-trial_done_text" data-k="trial_done_text" maxlength="400" value="${esc(settings.trial_done_text)}"><p class="note">Gold satışı kapalıyken Milo bunun yerine normal sohbeti önerir.</p><label for="s-quota_done_text">Aylık kota bitince</label><input id="s-quota_done_text" data-k="quota_done_text" maxlength="400" value="${esc(settings.quota_done_text)}"></section></div></fieldset>`;
   },
+  async finance() {
+    const f = await call('finance', month ? { month } : {});
+    if (!month) month = f.month;
+    const all = f.months.map((x) => ({ month: x.month, year: x.month.slice(0, 4), ai: +x.ai, income: +x.income, expense: +x.expense + +x.ai }));
+    const total = (rows) => rows.reduce((t, x) => ({ income: t.income + x.income, expense: t.expense + x.expense }), { income: 0, expense: 0 });
+    const years = [...new Set(all.map((x) => x.year))].reverse();
+    if (!years.includes(year)) year = month.slice(0, 4);
+    if (!years.includes(year)) year = years[0];
+    const rows = all.filter((x) => x.year === year), t = total(rows), now = all.find((x) => x.month === month) || { ai: 0, income: 0, expense: 0 };
+    const left = (x) => { const v = x.income - x.expense; return v < 0 ? `<span class="loss">${money(v)}</span>` : money(v); };
+    const big = (x) => `<div class="nums"><div><b>${money(x.income)}</b><span>gelir</span></div><div><b>${money(x.expense)}</b><span>gider</span></div><div><b>${left(x)}</b><span>${x.income < x.expense ? 'zarar' : 'kalan'}</span></div></div>`;
+    const top = Math.max(...rows.map((x) => Math.max(x.income, x.expense)));
+    const short = (m) => new Date(m + '-15').toLocaleDateString('tr-TR', { month: 'short' });
+    const bar = (v, c) => `<i class="${c}" style="height:${v > 0 ? Math.max(2, v / top * 100) : 0}%"></i>`;
+    const chart = top > 0 ? `<figure><figcaption><span><i class="in"></i>Gelir</span><span><i class="ex"></i>Gider</span><span>En yüksek çubuk: ${money(top)}</span></figcaption><div class="bars">${Array.from({ length: 12 }, (_, i) => {
+      const m = `${year}-${String(i + 1).padStart(2, '0')}`, x = rows.find((r) => r.month === m);
+      return x ? `<button data-a="month" data-m="${m}" aria-label="${monthName(m)}: gelir ${money(x.income)}, gider ${money(x.expense)}"><span>${bar(x.income, 'in')}${bar(x.expense, 'ex')}</span>${short(m)}<em>${monthName(m)}<br>Gelir ${money(x.income)}<br>Gider ${money(x.expense)}<br>Kalan ${money(x.income - x.expense)}</em></button>` : `<div><span></span>${short(m)}</div>`;
+    }).join('')}</div></figure>` : `<p>${year} yılında henüz gelir veya gider yok.</p>`;
+    const sum = (r) => money(r.amountTry) + (r.currency === 'USD' ? ` (${Number(r.amount).toLocaleString('tr-TR')} dolar)` : '');
+    const start = month === f.thisMonth ? today() : month + '-01';
+    return `<div class="year"><label for="year">Yıl</label><select id="year">${years.map((y) => `<option ${y === year ? 'selected' : ''}>${y}</option>`).join('')}</select><button data-a="add">Kayıt ekle</button></div>
+      <h2>${year} toplamı</h2>${big(t)}${chart}
+      <table class="fin"><thead><tr><th>Ay</th><th>Gelir</th><th>Gider</th><th>Kalan</th></tr></thead><tbody>${rows.map((x) => `<tr><td><button data-a="month" data-m="${x.month}">${monthName(x.month).split(' ')[0]}</button></td><td>${money(x.income)}</td><td>${money(x.expense)}</td><td>${left(x)}</td></tr>`).join('')}</tbody><tfoot><tr><td>Toplam</td><td>${money(t.income)}</td><td>${money(t.expense)}</td><td>${left(t)}</td></tr></tfoot></table>
+      ${years.length > 1 ? `<h2 style="margin-top:36px">Yıllara göre</h2><table class="fin"><thead><tr><th>Yıl</th><th>Gelir</th><th>Gider</th><th>Kalan</th></tr></thead><tbody>${years.map((y) => { const s = total(all.filter((x) => x.year === y)); return `<tr><td>${y}</td><td>${money(s.income)}</td><td>${money(s.expense)}</td><td>${left(s)}</td></tr>`; }).join('')}</tbody></table>` : ''}
+      <h2 id="monthly" style="margin-top:36px">${monthName(month)} kayıtları</h2>
+      <div class="two"><section>${table(['Kayıt', 'Tür', 'Tarih', 'Tutar', 'İşlem'], [
+        ['Yapay zekâ kullanımı (tahmini)', 'Gider', 'Ay boyunca', money(now.ai), 'Kendiliğinden hesaplanır'],
+        ...f.rows.map((r) => [esc(r.title), r.kind === 'income' ? 'Gelir' : 'Gider', r.monthly ? 'Her ay' : day(r.date), sum(r),
+          `${r.monthly && !r.stopped ? `<button data-a="finance_stop" data-r="${esc(r.id)}">Bu aydan sonra durdur</button> ` : ''}<button data-a="finance_delete" data-r="${esc(r.id)}">${r.monthly ? 'Bütün aylardan sil' : 'Sil'}</button>`])], '')}</section>
+      <aside><form data-f="finance"><h3>Kayıt ekle</h3><label for="fkind">Tür</label><select id="fkind"><option value="expense">Gider</option><option value="income">Gelir</option></select><label for="ftitle">Açıklama</label><input id="ftitle" maxlength="80" placeholder="Supabase paketi" required><label for="famount">Tutar</label><input id="famount" type="number" min="0.01" max="100000000" step="0.01" required><label for="fcur">Para birimi</label><select id="fcur"><option value="TRY">TL</option><option value="USD">Dolar</option></select><label for="fdate">Tarih</label><input id="fdate" type="date" min="2020-01-01" max="${today()}" value="${start}" required><label class="sw" for="fmonthly"><input type="checkbox" id="fmonthly"><span>Her ay tekrarla</span></label><button class="go">Kaydet</button></form>
+        <p class="note">Dolar tutarı, kaydettiğin andaki kurla (${Number(f.usdTry).toLocaleString('tr-TR')} TL) çevrilir. Kuru "Yapay zekâ ayarları" sekmesinden değiştirirsin.</p></aside></div>
+      <p class="note">${f.salesOpen ? '' : 'Gold satışı kapalı, bu yüzden abonelik geliri yok. '}Google Play ödemesi bağlanana kadar gelirleri elle yazarsın. Yapay zekâ gideri kullanıma göre tahmindir, kesin tutar şirketin faturasındadır. Bu sayfa resmî muhasebe kaydı değildir.</p>`;
+  },
   async features() {
     settings = await call('settings');
     return `<h2>Özellikleri aç veya kapat</h2><fieldset ${isSuper() ? '' : 'disabled'} style="border:0;padding:0;margin:0;max-width:720px">${settings.features.map((f) => `<label class="sw" for="f-${esc(f.key)}"><input type="checkbox" id="f-${esc(f.key)}" data-feature="${esc(f.key)}" ${f.enabled ? 'checked' : ''}><span>${esc(f.title)}<small>${esc(f.note)}</small></span></label>`).join('')}</fieldset>`;
@@ -151,7 +186,7 @@ const views = {
 
 const done = { gift: 'Hediye Gold verildi.', revoke_gift: 'Hediye Gold kaldırıldı.', open_free: 'Yapay zekâ bu kişiye ücretsiz açıldı.', close_free: 'Ücretsiz yapay zekâ kapatıldı.',
   add_trial: '1 deneme sohbeti eklendi.', add_model: 'Model eklendi.', remove_model: 'Model kaldırıldı.', resolve_report: 'Bildirim kapatıldı.', add_admin: 'Yönetici eklendi.',
-  remove_admin: 'Yönetici çıkarıldı.', set_setting: 'Ayar kaydedildi.', set_feature: 'Özellik kaydedildi.' };
+  remove_admin: 'Yönetici çıkarıldı.', set_setting: 'Ayar kaydedildi.', set_feature: 'Özellik kaydedildi.', finance_add: 'Kayıt eklendi.', finance_stop: 'Kayıt sonraki aylarda sayılmayacak.', finance_delete: 'Kayıt silindi.' };
 async function change(action, args) { await call(action, args); await open(tab); say(done[action]); clearTimeout(change.t); change.t = setTimeout(() => say(''), 5000); }
 /** Runs one action at a time and shows its error in place. */
 let busy = false;
@@ -175,6 +210,14 @@ document.addEventListener('click', (e) => {
       $('test').innerHTML = `<dl><dt>Örnek cümle</dt><dd>Yesterday I go to the market with my friend.</dd><dt>Milo</dt><dd>${esc(r.replyEnglish)}</dd><dt>Düzeltme</dt><dd>${esc(r.correctionEnglish || 'Yok')}</dd><dt>Açıklama</dt><dd>${esc(r.explanationTurkish || 'Yok')}</dd><dt>Süre</dt><dd>${(r.ms / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} saniye</dd></dl>`;
     } catch (e) { $('test').innerHTML = ''; throw e; }
   });
+  if (d.a === 'add') { $('ftitle').scrollIntoView({ behavior: 'smooth', block: 'center' }); return $('ftitle').focus({ preventScroll: true }); }
+  if (d.a === 'month') return run(async () => {
+    const old = month; month = d.m;
+    try { await open('finance'); } catch (e) { month = old; throw e; }
+    $('monthly').scrollIntoView({ behavior: 'smooth' });
+  });
+  if (d.a === 'finance_stop') return run(() => change(d.a, { id: d.r, month }));
+  if (d.a === 'finance_delete') return run(() => change(d.a, { id: d.r }));
   if (d.a === 'remove_model') return run(() => change(d.a, { model: d.m }));
   if (d.a === 'resolve_report') return run(() => change(d.a, { id: d.r }));
   if (d.a === 'remove_admin') return run(() => change(d.a, { userId: d.id }));
@@ -191,6 +234,12 @@ document.addEventListener('submit', (e) => {
   if (f === 'gift') return run(() => change('gift', { userId: selected, days: Number(val('days')), reason: val('reason') }));
   if (f === 'free') return run(() => change('open_free', { userId: selected, minutes: Number(val('minutes')) }));
   if (f === 'model') return run(() => change('add_model', { provider: val('provider'), model: val('mid'), title: val('mtitle'), inputUsd: Number(val('min')), outputUsd: Number(val('mout')) }));
+  if (f === 'finance') return run(async () => {
+    const date = val('fdate');
+    await call('finance_add', { kind: val('fkind'), title: val('ftitle'), amount: Number(val('famount')), currency: val('fcur'), date, monthly: $('fmonthly').checked });
+    month = date.slice(0, 7); year = date.slice(0, 4); // show the month it went into
+    await open('finance'); say(done.finance_add);
+  });
   if (f === 'admin') return run(() => change('add_admin', { email: val('email') }));
 });
 let wait;
@@ -205,6 +254,7 @@ async function search() {
 document.addEventListener('change', (e) => {
   const t = e.target, value = t.type === 'checkbox' ? t.checked : t.value;
   if (t.id === 'type') return search();
+  if (t.id === 'year') return run(async () => { year = t.value; await open('finance'); });
   if (t.dataset.feature) return run(() => change('set_feature', { key: t.dataset.feature, enabled: value }), true);
   if (t.dataset.k) return run(() => change('set_setting', { key: t.dataset.k, value: String(value) }), true);
 });
