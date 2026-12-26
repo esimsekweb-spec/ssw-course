@@ -1,0 +1,211 @@
+'use strict';
+const cfg = window.SSW_ADMIN;
+const sb = window.supabase.createClient(cfg.url, cfg.publishableKey);
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+const say = (t) => { $('msg').textContent = t; };
+const day = (v) => v ? new Date(v).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
+const time = (v) => new Date(v).toLocaleString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+const money = (v) => Number(v).toLocaleString('tr-TR', { maximumFractionDigits: 2 }) + ' TL';
+
+const errors = {
+  AUTH_REQUIRED: 'Oturumun kapanmış. Yeniden giriş yap.', SECOND_STEP_REQUIRED: 'İkinci doğrulama kodu gerekiyor. Sayfayı yenile.',
+  NOT_ADMIN: 'Bu hesabın yönetici yetkisi yok.', SUPER_ONLY: 'Bu işlemi yalnızca süper yönetici yapabilir.',
+  INVALID_INPUT: 'Girilen değer uygun değil.', MEMBER_NOT_FOUND: 'Bu üye bulunamadı. Uygulamaya en az bir kez giriş yapmış olmalı.',
+  NO_GIFT: 'Bu üyenin hediye Gold üyeliği yok.', PROVIDER_LOCKED: 'Bu yapay zekâ şirketi kilitli. Nedeni model listesinde yazıyor.',
+  KEY_MISSING: 'Bu modelin gizli anahtarı sunucuda tanımlı değil.', ALREADY_ADDED: 'Bu model zaten ekli.',
+  KEY_REJECTED: 'Şirket gizli anahtarı kabul etmedi. Anahtarı yeniden oluşturup sunucuya ekle.', NO_BALANCE: 'Bakiye bitmiş veya sınır dolmuş. Şirketin hesabına bakiye yükle.',
+  MODEL_NOT_ALLOWED: 'Bu hesap seçili modeli kullanamıyor.', MODEL_NO_ANSWER: 'Model cevap vermedi. Yeniden dene.', MODEL_FAILED: 'Modele ulaşılamadı. Biraz sonra yeniden dene.',
+  MODEL_IN_USE: 'Milo şu an bu modeli kullanıyor. Önce başka bir model seç.', ALREADY_ADMIN: 'Bu kişi zaten yönetici.',
+};
+const types = { gold: 'Gold', gift: 'Hediye Gold', free: 'Ücretsiz' };
+const tabs = { members: 'Üyeler', ai: 'Yapay zekâ ayarları', features: 'Özellikler', reports: 'Bildirimler', log: 'İşlem kaydı', admins: 'Yöneticiler' };
+let role = '', tab = 'members', settings = null, list = null, selected = '', query = { q: '', type: '', offset: 0 }, ask = 0;
+const isSuper = () => role === 'super';
+
+async function call(action, args = {}) {
+  const { data } = await sb.auth.getSession();
+  const res = await fetch(cfg.url + '/functions/v1/ssw-admin', { method: 'POST',
+    headers: { authorization: 'Bearer ' + (data.session?.access_token || ''), apikey: cfg.publishableKey, 'content-type': 'application/json' },
+    body: JSON.stringify({ action, args }) }).catch(() => null);
+  const body = await res?.json().catch(() => null);
+  if (!res?.ok || !body || body.error) throw new Error(errors[body?.error] || 'İşlem yapılamadı. İnterneti kontrol edip yeniden dene.');
+  return body;
+}
+
+/* Sign-in: Google first, then the code from the authenticator app. */
+async function start() {
+  const { data } = await sb.auth.getSession();
+  if (!data.session) {
+    $('view').innerHTML = '<div class="box"><h2>Giriş yap</h2><p>Bu sayfa yalnızca yöneticiler içindir.</p><button class="go" data-a="login">Google ile giriş yap</button></div>';
+    return;
+  }
+  $('out').hidden = false; $('who').textContent = data.session.user.email;
+  const level = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (level.error) throw new Error('Giriş durumu okunamadı. Sayfayı yenile.');
+  if (level.data.currentLevel !== 'aal2') return secondStep();
+  role = (await call('me')).role;
+  $('who').textContent = data.session.user.email + (isSuper() ? ', süper yönetici' : ', yönetici');
+  open('members');
+}
+async function secondStep() {
+  const factors = await sb.auth.mfa.listFactors();
+  if (factors.error) throw new Error('İkinci doğrulama okunamadı. Sayfayı yenile.');
+  const ready = factors.data.totp[0];
+  let id = ready?.id, setup = '';
+  if (!ready) {
+    // An unfinished earlier setup would block a new one.
+    for (const f of factors.data.all) if (f.status !== 'verified') await sb.auth.mfa.unenroll({ factorId: f.id });
+    const made = await sb.auth.mfa.enroll({ factorType: 'totp' });
+    if (made.error) throw new Error('İkinci doğrulama kurulamadı. Sunucuda bu özelliğin açık olduğunu kontrol et.');
+    id = made.data.id;
+    setup = `<p>Telefonundaki doğrulama uygulamasıyla (örneğin Google Authenticator) bu kareyi okut.</p><img alt="Kurulum karesi" src="${esc(made.data.totp.qr_code)}"><p class="note">Okutamıyorsan bu kodu elle gir: ${esc(made.data.totp.secret)}</p>`;
+  }
+  $('view').innerHTML = `<form class="box" data-f="code" data-id="${esc(id)}"><h2>İkinci doğrulama</h2>${setup}<label for="code">Uygulamadaki 6 haneli kod</label><input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required><button class="go">Onayla</button></form>`;
+  $('code').focus();
+}
+
+async function open(name) {
+  tab = name; const mine = ++ask;
+  $('nav').innerHTML = Object.entries(tabs).filter(([k]) => k !== 'admins' || isSuper())
+    .map(([k, v]) => `<button role="tab" data-t="${k}" aria-selected="${k === tab}">${v}</button>`).join('');
+  const html = await views[name]();
+  if (mine === ask) $('view').innerHTML = html; // a slower, older answer never overwrites a newer one
+}
+
+const table = (head, rows, empty) => rows.length
+  ? `<table class="stack"><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td data-l="${head[i]}">${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+  : `<p>${empty}</p>`;
+
+const quota = (m) => {
+  const q = Math.max(m.type !== 'free' ? settings.gold_minutes : 0, m.freeMinutes || 0, settings.open_to_all ? settings.open_minutes : 0);
+  return q ? `${Math.min(q, Math.ceil(m.usedSeconds / 60))} / ${q} dk` : 'Deneme hakkı';
+};
+const until = (m) => m.type === 'free' ? 'Yok' : m.goldUntil ? day(m.goldUntil) : 'Süresiz';
+
+function rowsHtml() {
+  return `${table(['Üye', 'Üyelik', 'Bitiş', 'Kota', 'Bu ay'], list.members.map((m) => [
+    `<button data-u="${esc(m.id)}">${esc(m.name || m.email)}</button>`, `<span class="tag ${m.type === 'free' ? '' : 'g'}">${types[m.type]}</span>`,
+    until(m), quota(m), m.chats + ' sohbet']), 'Bu aramaya uyan üye yok.')}
+    <p>${query.offset > 0 ? '<button data-a="prev">Önceki</button> ' : ''}${query.offset + 50 < list.total ? '<button data-a="next">Sonraki</button>' : ''}</p>`;
+}
+function sideHtml() {
+  const m = list.members.find((x) => x.id === selected);
+  if (!m) return '<p>Ayrıntı için bir üye seç.</p>';
+  let act = '';
+  if (isSuper()) {
+    act = m.type === 'gold' ? '<p>Aboneliği Google Play\'den aldı. İptal ve ödeme işlemleri Google Play\'de yapılır.</p>'
+      : m.type === 'gift' ? '<button data-a="revoke_gift">Hediye Gold\'u kaldır</button>'
+      : `<form data-f="gift"><h3>Hediye Gold ver</h3><label for="days">Süre</label><select id="days"><option value="7">7 gün</option><option value="30" selected>30 gün</option><option value="90">90 gün</option><option value="365">1 yıl</option><option value="0">Süresiz</option></select><label for="reason">Neden</label><input id="reason" maxlength="200" required><button class="go">Hediye Gold ver</button></form>`;
+    act += m.freeMinutes ? `<h3 style="margin-top:24px">Ücretsiz yapay zekâ</h3><p style="margin:0">Ayda ${m.freeMinutes} dakika açık.</p><button data-a="close_free">Bu kişiye kapat</button>`
+      : '<form data-f="free"><h3 style="margin-top:24px">Ücretsiz yapay zekâ</h3><label for="minutes">Aylık kota, dakika</label><input id="minutes" type="number" min="1" max="5000" value="50" required><button>Bu kişiye ücretsiz aç</button></form>';
+    act += '<button data-a="add_trial">1 deneme sohbeti ekle</button>';
+  }
+  return `<h2>${esc(m.name || m.email)}</h2><span class="tag ${m.type === 'free' ? '' : 'g'}">${types[m.type]}</span><dl><dt>E-posta</dt><dd>${esc(m.email)}</dd><dt>Son sohbet</dt><dd>${m.lastChatAt ? day(m.lastChatAt) : 'Yok'}</dd><dt>Üyelik bitişi</dt><dd>${until(m)}</dd><dt>Kota</dt><dd>${quota(m)}</dd><dt>Bu ayki gider</dt><dd>${money(m.costTry)}</dd></dl>${act}<p class="note">Sohbetin içeriği saklanmaz ve burada görünmez.</p>`;
+}
+async function loadMembers() { list = await call('members', query); }
+
+const number = (k, label, max) => `<label for="s-${k}">${label}</label><input id="s-${k}" data-k="${k}" type="number" min="${k === 'trial_chats' || k === 'monthly_budget_try' ? 0 : 1}" ${max ? `max="${max}"` : 'step="any"'} value="${esc(settings[k])}">`;
+const toggle = (k, label, note) => `<label class="sw" for="s-${k}"><input type="checkbox" id="s-${k}" data-k="${k}" ${settings[k] ? 'checked' : ''}><span>${label}<small>${note}</small></span></label>`;
+
+const views = {
+  async members() {
+    [settings] = await Promise.all([call('settings'), loadMembers()]);
+    const c = list.counts, card = (v, t) => `<div><b>${v}</b><span>${t}</span></div>`;
+    return `<div class="nums">${card(c.gold, 'ödeyen Gold üye')}${card(c.gift, 'hediye Gold üye')}${card(c.free, 'ücretsiz üye')}${card(c.chats, 'bu ayki sohbet')}${card(money(list.costTry), 'bu ayki gider')}</div>
+      <div class="two"><section><div class="find"><input id="q" aria-label="Üye ara" placeholder="Ad veya e-posta ara" value="${esc(query.q)}"><select id="type" aria-label="Üyelik türü"><option value="">Bütün üyeler</option>${Object.entries(types).map(([k, v]) => `<option value="${k}" ${query.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div><div id="rows">${rowsHtml()}</div></section><aside id="side">${sideHtml()}</aside></div>
+      <p class="note">Listede yalnızca yapay zekâ sohbetini açan 18 yaş ve üstü üyeler yer alır.</p>`;
+  },
+  async ai() {
+    settings = await call('settings');
+    const owner = (m) => settings.providers.find((p) => p.provider === m.provider);
+    const state = (m) => { const p = owner(m); return p.locked_reason ? 'Kilitli. ' + p.locked_reason : p.hasKey ? 'Hazır' : 'Gizli anahtar bekleniyor'; };
+    return `<fieldset ${isSuper() ? '' : 'disabled'} style="border:0;padding:0;margin:0"><div class="zone">${toggle('ai_enabled', 'Milo ile yapay zekâ sohbeti', 'Ana düğme. Kapalıyken herkes Milo\'nun kendi sohbetini kullanır.')}${toggle('open_to_all', 'Herkese ücretsiz', '18 yaş ve üstü bütün üyeler aylık kotayla ücretsiz kullanır.')}${toggle('gold_sales_enabled', 'Gold satışı', 'Kapalıyken Milo Gold önermez. Hediye Gold her zaman çalışır.')}</div>
+      <div class="set"><section><h2>Sınırlar</h2>${number('open_minutes', 'Herkese açıkken kişi başına aylık kota, dakika', 5000)}${number('gold_minutes', 'Gold üyenin aylık kotası, dakika', 5000)}${number('trial_chats', 'Kişi başına bir kerelik deneme sohbeti', 100)}${number('chat_minutes', 'Ücretsiz bir sohbetin süresi, dakika', 60)}${number('gold_chat_minutes', 'Gold üyenin bir sohbetinin süresi, dakika', 120)}${number('member_cost_cap_try', 'Üye başına aylık gider tavanı, TL')}${number('monthly_budget_try', 'Toplam aylık gider sınırı, TL')}${number('usd_try', 'Hesaplarda kullanılan dolar kuru, TL')}</section>
+      <section><h2>Yapay zekâ modeli</h2><label for="s-model">Milo hangi modeli kullansın?</label><select id="s-model" data-k="model">${settings.models.map((m) => `<option value="${esc(m.model)}" ${m.model === settings.model ? 'selected' : ''} ${owner(m).locked_reason || !owner(m).hasKey ? 'disabled' : ''}>${esc(m.title)}</option>`).join('')}</select>
+      <ul>${settings.models.map((m) => `<li>${esc(m.title)}: ${esc(state(m))} ${isSuper() && m.model !== settings.model ? `<button data-a="remove_model" data-m="${esc(m.model)}">Kaldır</button>` : ''}</li>`).join('')}</ul>
+      ${isSuper() ? '<p><button data-a="test_model">Seçili modeli dene</button></p><div id="test" role="status"></div>' : ''}
+      ${isSuper() ? `<form data-f="model" class="zone"><h3>Model ekle</h3><label for="provider">Şirket</label><select id="provider">${settings.providers.map((p) => `<option value="${p.provider}">${esc(p.title)}</option>`).join('')}</select><label for="mid">Modelin teknik adı</label><input id="mid" placeholder="gpt-6-luna" pattern="[a-z0-9][a-z0-9.\\-]{2,60}" required><label for="mtitle">Listede görünecek ad</label><input id="mtitle" maxlength="60" required><label for="min">1 milyon giriş fiyatı, dolar</label><input id="min" type="number" min="0" max="100" step="any" required><label for="mout">1 milyon çıkış fiyatı, dolar</label><input id="mout" type="number" min="0" max="500" step="any" required><button class="go" style="margin-top:12px">Modeli ekle</button><p class="note">Gizli anahtarı buraya yazma. Anahtarlar yalnızca sunucuda durur.</p></form>` : ''}
+      <h2>Milo'nun sözleri</h2><label for="s-trial_done_text">Deneme sohbetleri bitince</label><input id="s-trial_done_text" data-k="trial_done_text" maxlength="400" value="${esc(settings.trial_done_text)}"><p class="note">Gold satışı kapalıyken Milo bunun yerine normal sohbeti önerir.</p><label for="s-quota_done_text">Aylık kota bitince</label><input id="s-quota_done_text" data-k="quota_done_text" maxlength="400" value="${esc(settings.quota_done_text)}"></section></div></fieldset>`;
+  },
+  async features() {
+    settings = await call('settings');
+    return `<h2>Özellikleri aç veya kapat</h2><fieldset ${isSuper() ? '' : 'disabled'} style="border:0;padding:0;margin:0;max-width:720px">${settings.features.map((f) => `<label class="sw" for="f-${esc(f.key)}"><input type="checkbox" id="f-${esc(f.key)}" data-feature="${esc(f.key)}" ${f.enabled ? 'checked' : ''}><span>${esc(f.title)}<small>${esc(f.note)}</small></span></label>`).join('')}</fieldset>`;
+  },
+  async reports() {
+    const { rows } = await call('reports');
+    return '<h2>Üyelerin bildirdiği cevaplar</h2>' + table(['Zaman', 'Milo\'nun cevabı', 'Üyenin notu', 'İşlem'],
+      rows.map((r) => [time(r.at), esc(r.reply), esc(r.note || 'Yok'), `<button data-a="resolve_report" data-r="${esc(r.id)}">İncelendi</button>`]), 'Bekleyen bildirim yok.');
+  },
+  async log() {
+    const { rows } = await call('log');
+    return '<h2>Son 100 işlem</h2>' + table(['Zaman', 'Yapan', 'İşlem'], rows.map((r) => [time(r.at), esc(r.by), esc(r.text)]), 'Henüz işlem yok.');
+  },
+  async admins() {
+    const { rows } = await call('admins');
+    return '<h2>Yöneticiler</h2>' + table(['E-posta', 'Yetki', 'İşlem'], rows.map((r) => [esc(r.email), r.role === 'super' ? 'Süper yönetici' : 'Yönetici',
+      r.role === 'super' ? '' : `<button data-a="remove_admin" data-id="${esc(r.id)}">Çıkar</button>`]), '') +
+      '<form data-f="admin" style="max-width:440px;margin-top:24px"><label for="email">Yeni yöneticinin e-postası</label><input id="email" type="email" required><button class="go" style="margin-top:12px">Yönetici ekle</button></form><p class="note">Yönetici üyeleri, bildirimleri ve kayıtları görür. Hediye Gold veremez, ayarları değiştiremez.</p>';
+  },
+};
+
+const done = { gift: 'Hediye Gold verildi.', revoke_gift: 'Hediye Gold kaldırıldı.', open_free: 'Yapay zekâ bu kişiye ücretsiz açıldı.', close_free: 'Ücretsiz yapay zekâ kapatıldı.',
+  add_trial: '1 deneme sohbeti eklendi.', add_model: 'Model eklendi.', remove_model: 'Model kaldırıldı.', resolve_report: 'Bildirim kapatıldı.', add_admin: 'Yönetici eklendi.',
+  remove_admin: 'Yönetici çıkarıldı.', set_setting: 'Ayar kaydedildi.', set_feature: 'Özellik kaydedildi.' };
+async function change(action, args) { await call(action, args); await open(tab); say(done[action]); }
+/** Runs one action at a time and shows its error in place. */
+let busy = false;
+async function run(work, reload) {
+  if (busy) return; busy = true; say('');
+  try { await work(); } catch (e) { if (reload) await open(tab).catch(() => {}); say(e.message); } finally { busy = false; }
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  const d = b.dataset;
+  if (b.id === 'out') return run(async () => { await sb.auth.signOut(); location.reload(); });
+  if (d.t) return run(() => open(d.t));
+  if (d.u) { selected = d.u; $('side').innerHTML = sideHtml(); if (innerWidth <= 820) $('side').scrollIntoView(); return; }
+  if (d.a === 'login') return run(async () => { await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } }); });
+  if (d.a === 'prev' || d.a === 'next') return run(async () => { query.offset = Math.max(0, query.offset + (d.a === 'next' ? 50 : -50)); await loadMembers(); $('rows').innerHTML = rowsHtml(); });
+  if (d.a === 'test_model') return run(async () => {
+    $('test').innerHTML = '<p>Deneniyor</p>';
+    try {
+      const r = await call('test_model');
+      $('test').innerHTML = `<dl><dt>Örnek cümle</dt><dd>Yesterday I go to the market with my friend.</dd><dt>Milo</dt><dd>${esc(r.replyEnglish)}</dd><dt>Düzeltme</dt><dd>${esc(r.correctionEnglish || 'Yok')}</dd><dt>Açıklama</dt><dd>${esc(r.explanationTurkish || 'Yok')}</dd><dt>Süre</dt><dd>${(r.ms / 1000).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} saniye</dd></dl>`;
+    } catch (e) { $('test').innerHTML = ''; throw e; }
+  });
+  if (d.a === 'remove_model') return run(() => change(d.a, { model: d.m }));
+  if (d.a === 'resolve_report') return run(() => change(d.a, { id: d.r }));
+  if (d.a === 'remove_admin') return run(() => change(d.a, { userId: d.id }));
+  if (d.a) return run(() => change(d.a, { userId: selected }));
+});
+document.addEventListener('submit', (e) => {
+  e.preventDefault(); const f = e.target.dataset.f, val = (id) => $(id).value.trim();
+  if (f === 'code') return run(async () => {
+    const id = e.target.dataset.id, c = await sb.auth.mfa.challenge({ factorId: id });
+    const v = c.error ? c : await sb.auth.mfa.verify({ factorId: id, challengeId: c.data.id, code: val('code') });
+    if (v.error) throw new Error('Kod doğru değil veya süresi doldu. Yeni kodu yaz.');
+    await start();
+  });
+  if (f === 'gift') return run(() => change('gift', { userId: selected, days: Number(val('days')), reason: val('reason') }));
+  if (f === 'free') return run(() => change('open_free', { userId: selected, minutes: Number(val('minutes')) }));
+  if (f === 'model') return run(() => change('add_model', { provider: val('provider'), model: val('mid'), title: val('mtitle'), inputUsd: Number(val('min')), outputUsd: Number(val('mout')) }));
+  if (f === 'admin') return run(() => change('add_admin', { email: val('email') }));
+});
+let wait;
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'q') return;
+  clearTimeout(wait); wait = setTimeout(search, 350);
+});
+async function search() {
+  const mine = ++ask; query = { q: $('q').value.trim(), type: $('type').value, offset: 0 };
+  try { const found = await call('members', query); if (mine === ask) { list = found; $('rows').innerHTML = rowsHtml(); } } catch (e) { say(e.message); }
+}
+document.addEventListener('change', (e) => {
+  const t = e.target, value = t.type === 'checkbox' ? t.checked : t.value;
+  if (t.id === 'type') return search();
+  if (t.dataset.feature) return run(() => change('set_feature', { key: t.dataset.feature, enabled: value }), true);
+  if (t.dataset.k) return run(() => change('set_setting', { key: t.dataset.k, value: String(value) }), true);
+});
+run(start);
