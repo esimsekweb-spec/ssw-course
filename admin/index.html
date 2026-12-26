@@ -33,8 +33,8 @@ aside label,.set label{display:block;margin:10px 0 4px;font-weight:600}aside but
 @media(max-width:600px){.find{grid-template-columns:1fr}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:9em}.stack td::before{content:attr(data-l);float:inline-start;width:8.5em;margin-inline-start:-9em;color:var(--soft)}}
 .box{max-width:440px;margin:6vh auto;background:var(--zone);border-radius:16px;padding:24px}.box button,.box input{width:100%;margin-top:12px}.box img{display:block;background:#fff;border-radius:10px;margin:12px auto;width:200px}
 .zone{background:var(--zone);border-radius:16px;padding:20px;margin-bottom:28px}form{margin:0}button:disabled{opacity:.55;cursor:default}[hidden]{display:none!important}header .who{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}header .who button{background:none;color:#fff;border-color:#fff}
-</style></head><body>
+#msg{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:9;margin:0;max-width:calc(100% - 32px);width:max-content;padding:14px 22px;border-radius:12px;background:#17365a;color:#fff;box-shadow:0 6px 24px #0005}#msg.bad{background:#a3271c}</style></head><body>
 <header><div class="who"><h1>Milo yönetim</h1><button id="out" hidden>Çıkış yap</button></div><p id="who"></p><nav id="nav" role="tablist"></nav></header>
-<main><p id="msg" role="status"></p><div id="view"><p>Yükleniyor</p></div></main>
+<main><p id="msg" role="status" hidden></p><div id="view"><p>Yükleniyor</p></div></main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV" crossorigin="anonymous"></script>
 <script src="config.js"></script><script src="app.js"></script></body></html>

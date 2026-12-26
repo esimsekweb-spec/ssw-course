@@ -3,7 +3,7 @@ const cfg = window.SSW_ADMIN;
 const sb = window.supabase.createClient(cfg.url, cfg.publishableKey);
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
-const say = (t) => { $('msg').textContent = t; };
+const say = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; $('msg').hidden = !t; };
 const day = (v) => v ? new Date(v).toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
 const time = (v) => new Date(v).toLocaleString('tr-TR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 const money = (v) => Number(v).toLocaleString('tr-TR', { maximumFractionDigits: 2 }) + ' TL';
@@ -29,7 +29,7 @@ async function call(action, args = {}) {
     headers: { authorization: 'Bearer ' + (data.session?.access_token || ''), apikey: cfg.publishableKey, 'content-type': 'application/json' },
     body: JSON.stringify({ action, args }) }).catch(() => null);
   const body = await res?.json().catch(() => null);
-  if (!res?.ok || !body || body.error) throw new Error(errors[body?.error] || 'İşlem yapılamadı. İnterneti kontrol edip yeniden dene.');
+  if (!res?.ok || !body || body.error) throw new Error(!res ? 'Sunucuya ulaşılamadı. İnterneti kontrol edip yeniden dene.' : errors[body?.error] || 'Sunucuda bir hata oldu, işlem kaydedilmedi. Kod: ' + (body?.error || res.status));
   return body;
 }
 
@@ -101,7 +101,7 @@ function sideHtml() {
       : '<form data-f="free"><h3 style="margin-top:24px">Ücretsiz yapay zekâ</h3><label for="minutes">Aylık kota, dakika</label><input id="minutes" type="number" min="1" max="5000" value="50" required><button>Bu kişiye ücretsiz aç</button></form>';
     act += '<button data-a="add_trial">1 deneme sohbeti ekle</button>';
   }
-  return `<h2>${esc(m.name || m.email)}</h2><span class="tag ${m.type === 'free' ? '' : 'g'}">${types[m.type]}</span><dl><dt>E-posta</dt><dd>${esc(m.email)}</dd><dt>Son sohbet</dt><dd>${m.lastChatAt ? day(m.lastChatAt) : 'Yok'}</dd><dt>Üyelik bitişi</dt><dd>${until(m)}</dd><dt>Kota</dt><dd>${quota(m)}</dd><dt>Bu ayki gider</dt><dd>${money(m.costTry)}</dd></dl>${act}<p class="note">Sohbetin içeriği saklanmaz ve burada görünmez.</p>`;
+  return `<h2>${esc(m.name || m.email)}</h2><span class="tag ${m.type === 'free' ? '' : 'g'}">${types[m.type]}</span><dl><dt>E-posta</dt><dd>${esc(m.email)}</dd><dt>18 yaş onayı</dt><dd>${m.confirmed ? 'Verildi' : 'Henüz yok'}</dd><dt>Son sohbet</dt><dd>${m.lastChatAt ? day(m.lastChatAt) : 'Yok'}</dd><dt>Üyelik bitişi</dt><dd>${until(m)}</dd><dt>Kota</dt><dd>${quota(m)}</dd><dt>Bu ayki gider</dt><dd>${money(m.costTry)}</dd></dl>${act}<p class="note">Sohbetin içeriği saklanmaz ve burada görünmez.</p>`;
 }
 async function loadMembers() { list = await call('members', query); }
 
@@ -114,7 +114,7 @@ const views = {
     const c = list.counts, card = (v, t) => `<div><b>${v}</b><span>${t}</span></div>`;
     return `<div class="nums">${card(c.gold, 'ödeyen Gold üye')}${card(c.gift, 'hediye Gold üye')}${card(c.free, 'ücretsiz üye')}${card(c.chats, 'bu ayki sohbet')}${card(money(list.costTry), 'bu ayki gider')}</div>
       <div class="two"><section><div class="find"><input id="q" aria-label="Üye ara" placeholder="Ad veya e-posta ara" value="${esc(query.q)}"><select id="type" aria-label="Üyelik türü"><option value="">Bütün üyeler</option>${Object.entries(types).map(([k, v]) => `<option value="${k}" ${query.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div><div id="rows">${rowsHtml()}</div></section><aside id="side">${sideHtml()}</aside></div>
-      <p class="note">Listede yalnızca yapay zekâ sohbetini açan 18 yaş ve üstü üyeler yer alır.</p>`;
+      <p class="note">Listede uygulamaya giriş yapan herkes yer alır. Hediye Gold\'u şimdiden verebilirsin. Üye, 18 yaş onayını verince yapay zekâ sohbeti açılır.</p>`;
   },
   async ai() {
     settings = await call('settings');
@@ -152,12 +152,12 @@ const views = {
 const done = { gift: 'Hediye Gold verildi.', revoke_gift: 'Hediye Gold kaldırıldı.', open_free: 'Yapay zekâ bu kişiye ücretsiz açıldı.', close_free: 'Ücretsiz yapay zekâ kapatıldı.',
   add_trial: '1 deneme sohbeti eklendi.', add_model: 'Model eklendi.', remove_model: 'Model kaldırıldı.', resolve_report: 'Bildirim kapatıldı.', add_admin: 'Yönetici eklendi.',
   remove_admin: 'Yönetici çıkarıldı.', set_setting: 'Ayar kaydedildi.', set_feature: 'Özellik kaydedildi.' };
-async function change(action, args) { await call(action, args); await open(tab); say(done[action]); }
+async function change(action, args) { await call(action, args); await open(tab); say(done[action]); clearTimeout(change.t); change.t = setTimeout(() => say(''), 5000); }
 /** Runs one action at a time and shows its error in place. */
 let busy = false;
 async function run(work, reload) {
   if (busy) return; busy = true; say('');
-  try { await work(); } catch (e) { if (reload) await open(tab).catch(() => {}); say(e.message); } finally { busy = false; }
+  try { await work(); } catch (e) { if (reload) await open(tab).catch(() => {}); say(e.message, true); } finally { busy = false; }
 }
 
 document.addEventListener('click', (e) => {
@@ -200,7 +200,7 @@ document.addEventListener('input', (e) => {
 });
 async function search() {
   const mine = ++ask; query = { q: $('q').value.trim(), type: $('type').value, offset: 0 };
-  try { const found = await call('members', query); if (mine === ask) { list = found; $('rows').innerHTML = rowsHtml(); } } catch (e) { say(e.message); }
+  try { const found = await call('members', query); if (mine === ask) { list = found; $('rows').innerHTML = rowsHtml(); } } catch (e) { say(e.message, true); }
 }
 document.addEventListener('change', (e) => {
   const t = e.target, value = t.type === 'checkbox' ? t.checked : t.value;
