@@ -102,8 +102,8 @@ function sideHtml() {
     act = m.type === 'gold' ? '<p>Aboneliği Google Play\'den aldı. İptal ve ödeme işlemleri Google Play\'de yapılır.</p>'
       : m.type === 'gift' ? '<button data-a="revoke_gift">Hediye Gold\'u kaldır</button>'
       : `<form data-f="gift"><h3>Hediye Gold ver</h3><label for="days">Süre</label><select id="days"><option value="7">7 gün</option><option value="30" selected>30 gün</option><option value="90">90 gün</option><option value="365">1 yıl</option><option value="0">Süresiz</option></select><label for="reason">Neden</label><input id="reason" maxlength="200" required><button class="go">Hediye Gold ver</button></form>`;
-    act += m.freeMinutes ? `<h3 style="margin-top:24px">Ücretsiz yapay zekâ</h3><p style="margin:0">Ayda ${m.freeMinutes} dakika açık.</p><button data-a="close_free">Bu kişiye kapat</button>`
-      : '<form data-f="free"><h3 style="margin-top:24px">Ücretsiz yapay zekâ</h3><label for="minutes">Aylık kota, dakika</label><input id="minutes" type="number" min="1" max="5000" value="50" required><button>Bu kişiye ücretsiz aç</button></form>';
+    act += m.freeMinutes ? `<h3 style="margin-top:24px">Ücretsiz yapay zekâ</h3><p style="margin:0">Ayda ${m.freeMinutes} dakika açık. Ana düğme kapalıyken de test kullanıcısı olarak konuşabilir.</p><button data-a="close_free">Bu kişiye kapat</button>`
+      : '<form data-f="free"><h3 style="margin-top:24px">Ücretsiz yapay zekâ</h3><p style="margin:0">Test kullanıcısı yapmak için kota ver. Ana düğme kapalıyken de çalışır.</p><label for="minutes">Aylık kota, dakika</label><input id="minutes" type="number" min="1" max="5000" value="50" required><button>Bu kişiye ücretsiz aç</button></form>';
     act += '<button data-a="add_trial">1 deneme sohbeti ekle</button>';
   }
   return `<h2>${esc(m.name || m.email)}</h2><span class="tag ${m.type === 'free' ? '' : 'g'}">${types[m.type]}</span><dl><dt>E-posta</dt><dd>${esc(m.email)}</dd><dt>18 yaş onayı</dt><dd>${m.confirmed ? 'Verildi' : 'Henüz yok'}</dd><dt>Son sohbet</dt><dd>${m.lastChatAt ? day(m.lastChatAt) : 'Yok'}</dd><dt>Üyelik bitişi</dt><dd>${until(m)}</dd><dt>Kota</dt><dd>${quota(m)}</dd><dt>Bu ayki gider</dt><dd>${money(m.costTry)}</dd></dl>${act}<p class="note">Sohbetin içeriği saklanmaz ve burada görünmez.</p>`;
@@ -112,6 +112,14 @@ async function loadMembers() { list = await call('members', query); }
 
 const number = (k, label, max) => `<label for="s-${k}">${label}</label><input id="s-${k}" data-k="${k}" type="number" min="${['trial_chats', 'monthly_budget_try', 'income_tax_pct'].includes(k) ? 0 : 1}" ${max ? `max="${max}"` : 'step="any"'} value="${esc(settings[k])}">`;
 const toggle = (k, label, note) => `<label class="sw" for="s-${k}"><input type="checkbox" id="s-${k}" data-k="${k}" ${settings[k] ? 'checked' : ''}><span>${label}<small>${note}</small></span></label>`;
+
+const dateIn = (days) => new Date(Date.now() + days * 864e5).toLocaleDateString('sv-SE', { timeZone: 'Europe/Istanbul' });
+const testDays = 30;
+/** The test opening is a last day, so that it ends even if nobody switches it off. */
+function testToggle() {
+  const on = settings.test_until >= today();
+  return `<label class="sw" for="s-test"><input type="checkbox" id="s-test" ${on ? 'checked' : ''}><span>Test kullanıcılarına açık<small>${on ? `${settings.test_until.split('-').reverse().join('.')} sonunda kendiliğinden kapanır.` : `Açınca ${testDays} gün sonra kendiliğinden kapanır.`} İlk açılan ${esc(settings.test_accounts)} hesap, deneme sohbeti hakkıyla konuşur. Uygulama herkese açılmadan önce kapat.</small></span></label>`;
+}
 
 const views = {
   async members() {
@@ -125,8 +133,8 @@ const views = {
     settings = await call('settings');
     const owner = (m) => settings.providers.find((p) => p.provider === m.provider);
     const state = (m) => { const p = owner(m); return p.locked_reason ? 'Kilitli. ' + p.locked_reason : p.hasKey ? 'Hazır' : 'Gizli anahtar bekleniyor'; };
-    return `<fieldset ${isSuper() ? '' : 'disabled'} style="border:0;padding:0;margin:0"><div class="zone">${toggle('ai_enabled', 'Milo ile yapay zekâ sohbeti', 'Ana düğme. Kapalıyken herkes Milo\'nun kendi sohbetini kullanır.')}${toggle('open_to_all', 'Herkese ücretsiz', '18 yaş ve üstü bütün üyeler aylık kotayla ücretsiz kullanır.')}${toggle('gold_sales_enabled', 'Gold satışı', 'Kapalıyken Milo Gold önermez. Hediye Gold her zaman çalışır.')}</div>
-      <div class="set"><section><h2>Sınırlar</h2>${number('open_minutes', 'Herkese açıkken kişi başına aylık kota, dakika', 5000)}${number('gold_minutes', 'Gold üyenin aylık kotası, dakika', 5000)}${number('trial_chats', 'Kişi başına bir kerelik deneme sohbeti', 100)}${number('chat_minutes', 'Ücretsiz bir sohbetin süresi, dakika', 60)}${number('gold_chat_minutes', 'Gold üyenin bir sohbetinin süresi, dakika', 120)}${number('member_cost_cap_try', 'Üye başına aylık gider tavanı, TL')}${number('monthly_budget_try', 'Toplam aylık gider sınırı, TL')}${number('usd_try', 'Hesaplarda kullanılan dolar kuru, TL')}${number('income_tax_pct', 'Abonelik gelirinden ayrılan gelir vergisi, yüzde', 60)}<p class="note">Toplam gider sınırı ücretsiz kullanımı durdurur. Ödeme yapan üyeler için üye başına tavan geçerlidir. Vergi oranını mali müşavirine sor.</p></section>
+    return `<fieldset ${isSuper() ? '' : 'disabled'} style="border:0;padding:0;margin:0"><div class="zone">${toggle('ai_enabled', 'Milo ile yapay zekâ sohbeti', 'Ana düğme. Kapalıyken üyeler Milo\'nun kendi sohbetini kullanır. Üyeler sekmesinde kota verdiğin test kullanıcıları ve süper yönetici yine konuşabilir.')}${testToggle()}${toggle('open_to_all', 'Herkese ücretsiz', '18 yaş ve üstü bütün üyeler aylık kotayla ücretsiz kullanır.')}${toggle('gold_sales_enabled', 'Gold satışı', 'Kapalıyken Milo Gold önermez. Hediye Gold her zaman çalışır.')}</div>
+      <div class="set"><section><h2>Sınırlar</h2>${number('open_minutes', 'Herkese açıkken kişi başına aylık kota, dakika', 5000)}${number('gold_minutes', 'Gold üyenin aylık kotası, dakika', 5000)}${number('trial_chats', 'Kişi başına bir kerelik deneme sohbeti', 100)}${number('test_accounts', 'Test grubundaki hesap sayısı', 1000)}${number('chat_minutes', 'Ücretsiz bir sohbetin süresi, dakika', 60)}${number('gold_chat_minutes', 'Gold üyenin bir sohbetinin süresi, dakika', 120)}${number('member_cost_cap_try', 'Üye başına aylık gider tavanı, TL')}${number('monthly_budget_try', 'Toplam aylık gider sınırı, TL')}${number('usd_try', 'Hesaplarda kullanılan dolar kuru, TL')}${number('income_tax_pct', 'Abonelik gelirinden ayrılan gelir vergisi, yüzde', 60)}<p class="note">Toplam gider sınırı ücretsiz kullanımı durdurur. Ödeme yapan üyeler için üye başına tavan geçerlidir. Vergi oranını mali müşavirine sor.</p></section>
       <section><h2>Yapay zekâ modeli</h2><label for="s-model">Milo hangi modeli kullansın?</label><select id="s-model" data-k="model">${settings.models.map((m) => `<option value="${esc(m.model)}" ${m.model === settings.model ? 'selected' : ''} ${owner(m).locked_reason || !owner(m).hasKey ? 'disabled' : ''}>${esc(m.title)}</option>`).join('')}</select>
       <ul>${settings.models.map((m) => `<li>${esc(m.title)}: ${esc(state(m))} ${isSuper() && m.model !== settings.model ? `<button data-a="remove_model" data-m="${esc(m.model)}">Kaldır</button>` : ''}</li>`).join('')}</ul>
       ${isSuper() ? '<p><button data-a="test_model">Seçili modeli dene</button></p><div id="test" role="status"></div>' : ''}
@@ -269,6 +277,7 @@ document.addEventListener('change', (e) => {
   const t = e.target, value = t.type === 'checkbox' ? t.checked : t.value;
   if (t.id === 'type') return search();
   if (t.id === 'year') return run(async () => { year = t.value; await open('finance'); });
+  if (t.id === 's-test') return run(() => change('set_setting', { key: 'test_until', value: t.checked ? dateIn(testDays) : '2000-01-01' }), true);
   if (t.dataset.feature) return run(() => change('set_feature', { key: t.dataset.feature, enabled: value }), true);
   if (t.dataset.k) return run(() => change('set_setting', { key: t.dataset.k, value: String(value) }), true);
 });
